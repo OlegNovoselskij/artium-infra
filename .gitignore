@@ -8,3 +8,10 @@ food-delivery-frontend/
 Thumbs.db
 .DS_Store
 .env.production
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+tfplan
