@@ -16,3 +16,6 @@ output "ocr_worker_name" {
 output "ocr_worker_repository_url" {
   value = aws_ecr_repository.ocr_worker.repository_url
 }
+output "backend_repository_url" {
+  value = aws_ecr_repository.backend.repository_url
+}
