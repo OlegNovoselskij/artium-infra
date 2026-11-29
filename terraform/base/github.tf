@@ -14,8 +14,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 # Only the main branch of the given repository may assume the role
 data "aws_iam_policy_document" "github_assume" {
   for_each = {
-    backend  = "food-delivery-backend"
-    frontend = "food-delivery-frontend"
+    backend  = "artium_backend"
+    frontend = "artium_frontend"
   }
 
   statement {
