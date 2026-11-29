@@ -5,3 +5,11 @@ output "private_bucket" {
 output "public_bucket" {
   value = aws_s3_bucket.files["public"].bucket
 }
+
+output "ocr_queue_url" {
+  value = aws_sqs_queue.ocr.url
+}
+
+output "ocr_worker_name" {
+  value = aws_lambda_function.ocr_worker.function_name
+}

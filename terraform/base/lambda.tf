@@ -1,0 +1,60 @@
+locals {
+  ocr_worker_name = "${var.project}-ocr-worker"
+}
+
+# Zip the handler code
+data "archive_file" "ocr_worker" {
+  type        = "zip"
+  source_dir  = "${path.module}/../../lambdas/ocr_worker"
+  output_path = "${path.module}/build/ocr_worker.zip"
+}
+
+# Role the Lambda runs as
+resource "aws_iam_role" "ocr_worker" {
+  name = local.ocr_worker_name
+
+  # Trust policy: only the Lambda service can assume this role
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+# AWS-managed policy: read/delete messages from SQS + write logs
+resource "aws_iam_role_policy_attachment" "ocr_worker_sqs" {
+  role       = aws_iam_role.ocr_worker.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole"
+}
+
+# Without this, logs are kept forever
+resource "aws_cloudwatch_log_group" "ocr_worker" {
+  name              = "/aws/lambda/${local.ocr_worker_name}"
+  retention_in_days = 7
+}
+
+resource "aws_lambda_function" "ocr_worker" {
+  function_name    = local.ocr_worker_name
+  role             = aws_iam_role.ocr_worker.arn
+  runtime          = "python3.13"
+  handler          = "handler.handler" # file handler.py, function handler
+  filename         = data.archive_file.ocr_worker.output_path
+  source_code_hash = data.archive_file.ocr_worker.output_base64sha256
+  timeout          = 30
+  memory_size      = 256
+
+  depends_on = [
+    aws_iam_role_policy_attachment.ocr_worker_sqs,
+    aws_cloudwatch_log_group.ocr_worker,
+  ]
+}
+
+# Lambda polls the queue and gets messages one by one
+resource "aws_lambda_event_source_mapping" "ocr_worker" {
+  event_source_arn = aws_sqs_queue.ocr.arn
+  function_name    = aws_lambda_function.ocr_worker.arn
+  batch_size       = 1
+}

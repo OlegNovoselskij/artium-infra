@@ -15,3 +15,5 @@ Thumbs.db
 *.tfvars
 crash.log
 tfplan
+.build/
+build/
