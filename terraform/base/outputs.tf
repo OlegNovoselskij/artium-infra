@@ -45,3 +45,15 @@ output "public_bucket_arn" {
 output "public_bucket_domain" {
   value = aws_s3_bucket.files["public"].bucket_regional_domain_name
 }
+
+output "alerts_topic_arn" {
+  value = aws_sns_topic.alerts.arn
+}
+
+output "github_backend_role_arn" {
+  value = aws_iam_role.github_backend.arn
+}
+
+output "github_frontend_role_arn" {
+  value = aws_iam_role.github_frontend.arn
+}

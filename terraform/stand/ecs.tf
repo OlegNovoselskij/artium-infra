@@ -1,3 +1,8 @@
+# Last image tag built by CI (written by the GitHub Actions workflow)
+data "aws_ssm_parameter" "backend_image_tag" {
+  name = "/${var.project}/backend/image_tag"
+}
+
 resource "aws_ecs_cluster" "main" {
   name = var.project
 }
@@ -9,7 +14,7 @@ resource "aws_cloudwatch_log_group" "ecs" {
 }
 
 locals {
-  backend_image = "${local.base.backend_repository_url}:${var.backend_image_tag}"
+  backend_image = "${local.base.backend_repository_url}:${coalesce(var.backend_image_tag, data.aws_ssm_parameter.backend_image_tag.insecure_value)}"
   alb_url       = "http://${aws_lb.main.dns_name}"
 
   # Plain config (not secret), same names as in .env.production

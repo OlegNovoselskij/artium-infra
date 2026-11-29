@@ -212,3 +212,10 @@ resource "aws_s3_bucket_cors_configuration" "files" {
     max_age_seconds = 3600
   }
 }
+
+# The frontend CI reads it to refresh the cache; disappears with the stand, so CI skips the step
+resource "aws_ssm_parameter" "cloudfront_distribution_id" {
+  name  = "/${var.project}/stand/cloudfront_distribution_id"
+  type  = "String"
+  value = aws_cloudfront_distribution.main.id
+}

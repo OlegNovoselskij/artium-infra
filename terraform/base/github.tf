@@ -1,0 +1,151 @@
+# CI/CD access for GitHub Actions without stored keys (OIDC):
+# GitHub issues a short-lived token for a workflow run, AWS checks which repo and branch
+# it came from and gives temporary credentials of the matching role.
+
+locals {
+  github_owner = "OlegNovoselskij"
+}
+
+resource "aws_iam_openid_connect_provider" "github" {
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
+}
+
+# Only the main branch of the given repository may assume the role
+data "aws_iam_policy_document" "github_assume" {
+  for_each = {
+    backend  = "food-delivery-backend"
+    frontend = "food-delivery-frontend"
+  }
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${local.github_owner}/${each.value}:ref:refs/heads/main"]
+    }
+  }
+}
+
+# Image tag of the last backend build. CI writes it, the stand stack reads it on apply.
+resource "aws_ssm_parameter" "backend_image_tag" {
+  name  = "/${var.project}/backend/image_tag"
+  type  = "String"
+  value = "aa39c57"
+
+  lifecycle {
+    ignore_changes = [value] # owned by CI after creation
+  }
+}
+
+# ---------- Backend: push image, run migrations, update ECS services ----------
+
+resource "aws_iam_role" "github_backend" {
+  name               = "${var.project}-github-backend"
+  assume_role_policy = data.aws_iam_policy_document.github_assume["backend"].json
+}
+
+resource "aws_iam_role_policy" "github_backend" {
+  name = "deploy"
+  role = aws_iam_role.github_backend.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ecr:GetAuthorizationToken" # registry login, has no resource-level control
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:DescribeImages",
+        ]
+        Resource = aws_ecr_repository.backend.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter"]
+        Resource = aws_ssm_parameter.backend_image_tag.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition", "ecs:DescribeServices", "ecs:DescribeTasks"]
+        Resource = "*" # these actions don't support resource-level permissions
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ecs:RunTask", "ecs:UpdateService"]
+        Resource = "*"
+        Condition = {
+          ArnEquals = { "ecs:cluster" = "arn:aws:ecs:${var.region}:${local.account_id}:cluster/${var.project}" }
+        }
+      },
+      {
+        # New task definition revisions keep the same roles: ECS must be allowed to hand them over
+        Effect = "Allow"
+        Action = "iam:PassRole"
+        Resource = [
+          "arn:aws:iam::${local.account_id}:role/${var.project}-ecs-execution",
+          "arn:aws:iam::${local.account_id}:role/${var.project}-backend-task",
+        ]
+        Condition = {
+          StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" }
+        }
+      },
+    ]
+  })
+}
+
+# ---------- Frontend: upload the build to S3, refresh CloudFront ----------
+
+resource "aws_iam_role" "github_frontend" {
+  name               = "${var.project}-github-frontend"
+  assume_role_policy = data.aws_iam_policy_document.github_assume["frontend"].json
+}
+
+resource "aws_iam_role_policy" "github_frontend" {
+  name = "deploy"
+  role = aws_iam_role.github_frontend.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = aws_s3_bucket.frontend.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        Resource = "${aws_s3_bucket.frontend.arn}/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:${var.region}:${local.account_id}:parameter/${var.project}/stand/cloudfront_distribution_id"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "cloudfront:CreateInvalidation"
+        Resource = "arn:aws:cloudfront::${local.account_id}:distribution/*"
+      },
+    ]
+  })
+}
