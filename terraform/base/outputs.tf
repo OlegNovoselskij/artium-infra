@@ -13,3 +13,6 @@ output "ocr_queue_url" {
 output "ocr_worker_name" {
   value = aws_lambda_function.ocr_worker.function_name
 }
+output "ocr_worker_repository_url" {
+  value = aws_ecr_repository.ocr_worker.repository_url
+}
