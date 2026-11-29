@@ -19,3 +19,7 @@ output "ocr_worker_repository_url" {
 output "backend_repository_url" {
   value = aws_ecr_repository.backend.repository_url
 }
+
+output "app_secret_arn" {
+  value = aws_secretsmanager_secret.app.arn
+}
