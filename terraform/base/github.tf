@@ -2,8 +2,12 @@
 # GitHub issues a short-lived token for a workflow run, AWS checks which repo and branch
 # it came from and gives temporary credentials of the matching role.
 
+# GitHub puts immutable numeric IDs into the token subject:
+#   repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:refs/heads/main
+# IDs never change, so a renamed or re-created repository with the same name can't take over the role.
+# IDs come from https://api.github.com/repos/<owner>/<repo> (fields "id" and "owner.id").
 locals {
-  github_owner = "OlegNovoselskij"
+  github_owner = "OlegNovoselskij@143404411"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -14,8 +18,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 # Only the main branch of the given repository may assume the role
 data "aws_iam_policy_document" "github_assume" {
   for_each = {
-    backend  = "artium_backend"
-    frontend = "artium_frontend"
+    backend  = "artium_backend@1383523318"
+    frontend = "artium_frontend@1383533517"
   }
 
   statement {
