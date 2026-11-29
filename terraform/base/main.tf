@@ -24,18 +24,7 @@ resource "aws_s3_bucket_public_access_block" "files" {
   restrict_public_buckets = true
 }
 
-resource "aws_s3_bucket_cors_configuration" "files" {
-  for_each = aws_s3_bucket.files
-  bucket   = each.value.id
-
-  cors_rule {
-    allowed_methods = ["GET", "PUT", "HEAD"]
-    allowed_origins = var.cors_allowed_origins
-    allowed_headers = ["*"]
-    expose_headers  = ["ETag"]
-    max_age_seconds = 3600
-  }
-}
+# CORS lives in the stand stack: it needs the CloudFront address, which exists only while the stand is up
 
 resource "aws_s3_bucket_lifecycle_configuration" "files" {
   for_each = aws_s3_bucket.files

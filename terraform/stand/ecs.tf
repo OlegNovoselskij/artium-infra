@@ -29,14 +29,14 @@ locals {
     S3_REGION          = var.region
     S3_BUCKET          = local.base.private_bucket
     S3_PUBLIC_BUCKET   = local.base.public_bucket
-    S3_PUBLIC_BASE_URL = "https://${local.base.public_bucket}.s3.${var.region}.amazonaws.com" # temporary, CloudFront later
+    S3_PUBLIC_BASE_URL = "${local.site_url}/media" # covers through CloudFront
     S3_AUTO_SETUP      = "false"                                                              # buckets are managed by Terraform
 
     EMAIL_PROVIDER      = "console" # codes go to CloudWatch logs, not shared with prod Resend limit
-    FRONTEND_URL        = "http://localhost:5173"
-    ALLOWED_ORIGINS     = "http://localhost:5173" # local frontend may call the AWS API
-    PUBLIC_API_URL      = local.alb_url
-    ADMIN_COOKIE_SECURE = "false" # HTTP until CloudFront
+    FRONTEND_URL        = local.site_url
+    ALLOWED_ORIGINS     = "${local.site_url},http://localhost:5173" # local frontend may still call the AWS API
+    PUBLIC_API_URL      = local.site_url
+    ADMIN_COOKIE_SECURE = "true" # site is HTTPS through CloudFront
   }
 
   backend_environment = [for name, value in local.backend_env : { name = name, value = value }]

@@ -31,3 +31,12 @@ output "ecs_cluster" {
 output "run_task_network" {
   value = "awsvpcConfiguration={subnets=[${join(",", aws_subnet.public[*].id)}],securityGroups=[${aws_security_group.ecs.id}],assignPublicIp=ENABLED}"
 }
+
+output "site_url" {
+  value = local.site_url
+}
+
+# For cache invalidation after a frontend upload
+output "cloudfront_distribution_id" {
+  value = aws_cloudfront_distribution.main.id
+}

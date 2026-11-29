@@ -23,3 +23,25 @@ output "backend_repository_url" {
 output "app_secret_arn" {
   value = aws_secretsmanager_secret.app.arn
 }
+
+# ---------- For CloudFront in the stand stack ----------
+
+output "frontend_bucket" {
+  value = aws_s3_bucket.frontend.bucket
+}
+
+output "frontend_bucket_arn" {
+  value = aws_s3_bucket.frontend.arn
+}
+
+output "frontend_bucket_domain" {
+  value = aws_s3_bucket.frontend.bucket_regional_domain_name
+}
+
+output "public_bucket_arn" {
+  value = aws_s3_bucket.files["public"].arn
+}
+
+output "public_bucket_domain" {
+  value = aws_s3_bucket.files["public"].bucket_regional_domain_name
+}
