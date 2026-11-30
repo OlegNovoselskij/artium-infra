@@ -10,9 +10,13 @@ SDK_RETRIES = 2
 
 
 class OpenAIClient:
-    def __init__(self, api_key: str, model: str, *, sdk: openai.OpenAI | None = None):
+    def __init__(
+        self, api_key: str, model: str, *, reasoning_effort: str | None = None, sdk: openai.OpenAI | None = None
+    ):
         # the model comes from configuration: it can be changed without a code change
         self._model = model
+        # how long a reasoning model "thinks": its hidden tokens are paid as output. Not every model has the setting
+        self._options = {"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}
         self._sdk = sdk or openai.OpenAI(api_key=api_key, timeout=TIMEOUT_SECONDS, max_retries=SDK_RETRIES)
 
     def complete_json(
@@ -28,6 +32,7 @@ class OpenAIClient:
                 max_output_tokens=max_output_tokens,
                 text={"format": {"type": "json_schema", "name": schema_name, "schema": schema, "strict": True}},
                 store=False,  # don't keep the lecture and the answer for later retrieval
+                **self._options,
             )
         except openai.RateLimitError as error:
             # 429 means two different things: "slow down" and "there is no money left"

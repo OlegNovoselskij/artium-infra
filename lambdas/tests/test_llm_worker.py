@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from llm_worker import generator  # noqa: E402
+from llm_worker import cli, generator  # noqa: E402
 from llm_worker.llm import LLMConfigError, LLMResponse, LLMResponseError, LLMUnavailableError  # noqa: E402
 from llm_worker.openai_client import OpenAIClient  # noqa: E402
 from llm_worker.prompt import PROMPT_VERSION, build_input  # noqa: E402
@@ -210,7 +210,7 @@ def api_response(**changes):
     return {**body, **changes}
 
 
-def adapter(status=200, body=None, error=None):
+def adapter(status=200, body=None, error=None, **options):
     requests = []
 
     def handle(request):
@@ -221,7 +221,7 @@ def adapter(status=200, body=None, error=None):
 
     http = httpx2.Client(transport=httpx2.MockTransport(handle))
     sdk = openai.OpenAI(api_key="test-key", max_retries=0, http_client=http)
-    return OpenAIClient("unused", "test-model", sdk=sdk), requests
+    return OpenAIClient("unused", "test-model", sdk=sdk, **options), requests
 
 
 def ask(client):
@@ -242,6 +242,12 @@ def test_openai_request_and_answer():
         "text": {"format": {"type": "json_schema", "name": "s", "schema": {"type": "object"}, "strict": True}},
         "store": False,
     }
+
+
+def test_openai_reasoning_effort_is_sent_only_when_set():
+    client, requests = adapter(reasoning_effort="low")
+    ask(client)
+    assert json.loads(requests[0].content)["reasoning"] == {"effort": "low"}
 
 
 REFUSAL = [
@@ -296,3 +302,58 @@ def test_openai_network_problems_are_temporary(failure):
     client, _ = adapter(error=failure)
     with pytest.raises(LLMUnavailableError):
         ask(client)
+
+
+# ---------- command line tool ----------
+
+
+def run_cli(tmp_path, monkeypatch, llm, key="test-key", text=LECTURE):
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    source, target = tmp_path / "lecture.txt", tmp_path / "result.json"
+    source.write_text(text, encoding="utf-8")
+    created = []
+
+    def factory(api_key, model, **options):
+        created.append((model, options))
+        return llm
+
+    code = cli.main([str(source), "--out", str(target)], client_factory=factory)
+    return code, target, created
+
+
+def test_cli_saves_the_result_and_shows_tokens_and_cost(tmp_path, monkeypatch, capsys):
+    code, target, created = run_cli(tmp_path, monkeypatch, FakeLLM(json.dumps(pack())))
+    assert code == 0 and created == [("gpt-6-luna", {"reasoning_effort": "low"})]
+    assert json.loads(target.read_text(encoding="utf-8"))["topics"] == ["Індекси"]
+    output = capsys.readouterr().out
+    assert "input 100, output 20" in output and "$0.000020" in output
+    assert "test-key" not in output
+
+
+@pytest.mark.parametrize(
+    ("llm", "key", "text", "code", "message"),
+    [
+        (FakeLLM(), "", LECTURE, 2, "OPENAI_API_KEY is not set"),
+        (FakeLLM(), "k", "short", 1, "too short"),
+        (FakeLLM(LLMConfigError("OpenAI: no quota left")), "k", LECTURE, 1, "no quota left"),
+        (FakeLLM(LLMResponseError("truncated", input_tokens=5, output_tokens=9)), "k", LECTURE, 1, "output 9"),
+    ],
+)
+def test_cli_failures(tmp_path, monkeypatch, capsys, llm, key, text, code, message):
+    result, target, _ = run_cli(tmp_path, monkeypatch, llm, key=key, text=text)
+    assert result == code and not target.exists()
+    assert message in capsys.readouterr().err
+
+
+def test_the_sample_lecture_fits_the_limits():
+    text = (Path(__file__).parents[1] / "samples" / "lecture_indexes.txt").read_text(encoding="utf-8")
+    assert generator.MIN_INPUT_CHARS < len(text) < generator.MAX_INPUT_CHARS
+
+
+@pytest.mark.parametrize(("status", "shown"), [(400, True), (429, True), (401, False)])
+def test_cli_shows_provider_details_only_when_safe(tmp_path, monkeypatch, capsys, status, shown):
+    client, _ = adapter(status, {"error": {"message": "provider explanation", "type": "t", "code": "some_code"}})
+    result, _, _ = run_cli(tmp_path, monkeypatch, client)
+    output = capsys.readouterr().err
+    assert result == 1
+    assert ("provider explanation" in output) is shown
