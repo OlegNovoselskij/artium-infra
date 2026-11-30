@@ -30,7 +30,7 @@ resource "aws_iam_role_policy_attachment" "ocr_worker_sqs" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole"
 }
 
-# Least privilege: read only uploads, write only results
+# Least privilege: read uploads, write results, read and write statuses
 resource "aws_iam_role_policy" "ocr_worker_s3" {
   name = "ocr-files"
   role = aws_iam_role.ocr_worker.id
@@ -47,6 +47,18 @@ resource "aws_iam_role_policy" "ocr_worker_s3" {
         Effect   = "Allow"
         Action   = "s3:PutObject"
         Resource = "${aws_s3_bucket.files["private"].arn}/ocr-results/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = "${aws_s3_bucket.files["private"].arn}/ocr-status/*"
+      },
+      {
+        # Lets the code check whether a status exists, only inside this prefix
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = aws_s3_bucket.files["private"].arn
+        Condition = { StringLike = { "s3:prefix" = "ocr-status/*" } }
       },
     ]
   })

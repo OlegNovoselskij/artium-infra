@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import sys
@@ -21,11 +22,26 @@ class FakeS3:
     def __init__(self):
         self.objects = {}
 
+        self.writes = []
+        self.fail_on = None
+
     def get_object(self, Bucket, Key):
-        return {"Body": io.BytesIO(self.objects[Key])}
+        data = self.objects[Key]
+        return {"Body": io.BytesIO(data), "ETag": f'"{hashlib.md5(data).hexdigest()}"'}
+
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys):
+        keys = sorted(key for key in self.objects if key.startswith(Prefix))[:MaxKeys]
+        return {"Contents": [{"Key": key} for key in keys]} if keys else {}
 
     def put_object(self, Bucket, Key, Body, ContentType):
+        if self.fail_on and Key.startswith(self.fail_on):
+            raise ConnectionError("S3 is unavailable")
+        self.writes.append(Key)
         self.objects[Key] = Body
+
+
+def read_status(s3, name):
+    return json.loads(s3.objects[f"ocr-status/{name}.json"])
 
 
 @pytest.fixture
@@ -103,29 +119,58 @@ def test_result_is_saved_once_for_a_repeated_message(s3):
     s3.objects["ocr-uploads/моя лекція.DOCX"] = make_docx()
     run("ocr-uploads/моя лекція.DOCX")
     run("ocr-uploads/моя лекція.DOCX")
-    assert "ocr-results/моя лекція.DOCX.extracted.txt" in s3.objects
-    assert len(s3.objects) == 2
+    assert s3.writes == ["ocr-results/моя лекція.DOCX.extracted.txt", "ocr-status/моя лекція.DOCX.json"]
+    assert read_status(s3, "моя лекція.DOCX")["status"] == "done"
+
+
+def test_changed_content_is_processed_again(s3):
+    s3.objects["ocr-uploads/a.txt"] = b"first"
+    run("ocr-uploads/a.txt")
+    s3.objects["ocr-uploads/a.txt"] = b"second"
+    run("ocr-uploads/a.txt")
+    assert s3.objects["ocr-results/a.txt.extracted.txt"] == b"second"
+    assert len(s3.writes) == 4
+
+
+def test_new_pipeline_version_processes_again(s3, monkeypatch):
+    s3.objects["ocr-uploads/scan.pdf"] = make_pdf("")
+    run("ocr-uploads/scan.pdf")
+    monkeypatch.setattr(handler, "PIPELINE_VERSION", handler.PIPELINE_VERSION + 1)
+    run("ocr-uploads/scan.pdf")
+    assert len(s3.writes) == 2
+
+
+@pytest.mark.parametrize("prefix", ["ocr-results/", "ocr-status/"])
+def test_retry_after_failed_write_finishes_the_work(s3, prefix):
+    s3.objects["ocr-uploads/a.txt"] = b"text"
+    s3.fail_on = prefix
+    with pytest.raises(ConnectionError):
+        run("ocr-uploads/a.txt")
+    s3.fail_on = None
+    run("ocr-uploads/a.txt")
+    assert read_status(s3, "a.txt")["status"] == "done"
 
 
 @pytest.mark.parametrize(
-    ("key", "data", "message"),
+    ("key", "data", "status"),
     [
-        ("ocr-uploads/scan.pdf", make_pdf(""), "needs ocr"),
-        ("ocr-uploads/empty.txt", b"  \n", "no text"),
-        ("ocr-uploads/broken.pdf", b"not a pdf", "file failed"),
+        ("ocr-uploads/scan.pdf", make_pdf(""), "needs_ocr"),
+        ("ocr-uploads/empty.txt", b"  \n", "no_text"),
+        ("ocr-uploads/broken.pdf", b"not a pdf", "failed"),
     ],
 )
-def test_no_result_and_no_retry(s3, caplog, key, data, message):
+def test_no_result_and_no_retry(s3, key, data, status):
     s3.objects[key] = data
     assert run(key) == {"processed": 1}  # no exception: SQS deletes the message
-    assert list(s3.objects) == [key]
-    assert message in caplog.text
+    name = key.removeprefix("ocr-uploads/")
+    assert s3.writes == [f"ocr-status/{name}.json"]
+    assert read_status(s3, name)["status"] == status
 
 
 @pytest.mark.parametrize(("key", "size"), [("ocr-uploads/a.png", 10), ("ocr-uploads/big.pdf", 6 * 1024 * 1024)])
-def test_skipped_files_are_not_downloaded(s3, caplog, key, size):
+def test_skipped_files_are_not_downloaded(s3, key, size):
     run(key, size)  # FakeS3 is empty: a download would raise KeyError
-    assert "file skipped" in caplog.text
+    assert read_status(s3, key.removeprefix("ocr-uploads/"))["status"] == "skipped"
 
 
 def test_s3_failure_is_raised_so_sqs_retries(s3):
