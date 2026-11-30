@@ -1,2 +1,3 @@
 -r ocr_worker/requirements.txt
+-r llm_worker/requirements.txt
 pytest==9.2.0
