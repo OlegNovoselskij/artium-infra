@@ -105,7 +105,7 @@ resource "aws_sqs_queue" "llm_results_dlq" {
   message_retention_seconds = 1209600
 }
 
-# Nothing reads it until the backend part is done. The materials themselves stay in S3.
+# Read by the document worker of the backend. The materials themselves stay in S3.
 resource "aws_sqs_queue" "llm_results" {
   name                       = "${var.project}-llm-results"
   message_retention_seconds  = 1209600
@@ -275,4 +275,13 @@ output "llm_queue_url" {
 
 output "llm_results_queue_url" {
   value = aws_sqs_queue.llm_results.url
+}
+
+# For the rights of the document worker on the stand
+output "llm_queue_arn" {
+  value = aws_sqs_queue.llm.arn
+}
+
+output "llm_results_queue_arn" {
+  value = aws_sqs_queue.llm_results.arn
 }

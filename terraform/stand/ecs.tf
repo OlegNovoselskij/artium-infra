@@ -47,6 +47,10 @@ locals {
     DOCUMENT_JOBS_QUEUE_URL    = local.base.ocr_queue_url
     DOCUMENT_RESULTS_QUEUE_URL = local.base.ocr_results_queue_url
     SQS_REGION                 = var.region
+
+    # Study material drafts: the same worker, the queues of the LLM Lambda
+    LLM_JOBS_QUEUE_URL    = local.base.llm_queue_url
+    LLM_RESULTS_QUEUE_URL = local.base.llm_results_queue_url
   }
 
   backend_environment = [for name, value in local.backend_env : { name = name, value = value }]
@@ -118,7 +122,7 @@ resource "aws_ecs_task_definition" "worker" {
   }])
 }
 
-# Sends materials to the OCR Lambda and saves the results (app/document_worker.py)
+# Sends jobs to the OCR and LLM Lambdas and saves the results (app/document_worker.py)
 resource "aws_ecs_task_definition" "document_worker" {
   family                   = "${var.project}-document-worker"
   requires_compatibilities = ["FARGATE"]

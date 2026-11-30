@@ -4,7 +4,7 @@ This module only connects AWS with the generator: what to generate is decided in
 
 Outcomes of a job:
 - done or failed (the text or the answer is unusable): the outcome is saved to S3, reported, and the
-  message is deleted. The same job later gets the saved outcome and costs nothing.
+  message is deleted. The same job delivered again gets the saved outcome and costs nothing.
 - a temporary or a configuration problem: an exception. SQS delivers the job again, and after
   several attempts moves it to the dead-letter queue.
 
@@ -27,8 +27,8 @@ from .prompt import PROMPT_VERSION
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-# Version of the messages shared with the backend
-MESSAGE_VERSION = 1
+# Version of the messages shared with the backend (app/schemas/generation_messages.py)
+MESSAGE_VERSION = 2
 TEXT_PREFIX = "ocr-results/"  # written by the text extraction Lambda
 RESULT_PREFIX = "llm-results/"
 # How long a failed job stays hidden before the next attempt, by the number of the attempt.
@@ -40,7 +40,9 @@ class Job(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     type: Literal["material.generate"]
-    version: Literal[1]
+    version: Literal[2]
+    # one per request of a teacher: a redelivery keeps it, "generate again" gets a new one
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     material_id: int = Field(gt=0)
     bucket: str = Field(min_length=1)
     text_key: str = Field(pattern=rf"^{TEXT_PREFIX}.+\.txt$")
@@ -77,10 +79,14 @@ def _llm():
     return _clients["llm"]
 
 
-def result_key_for(text_key: str, etag: str) -> str:
-    """The same text, prompt, model and effort give the same key: this is what makes a repeated job free."""
+def result_key_for(text_key: str, etag: str, request_id: str) -> str:
+    """A repeated delivery of one request gives the same key: this is what makes it free.
+
+    A new request gets a new key, so a teacher who rejected a draft gets another one, not the same
+    one from S3. The key ends with the request id: the backend checks it before reading the object.
+    """
     effort = os.environ.get("LLM_REASONING_EFFORT") or "default"
-    name = f"{etag}-p{PROMPT_VERSION}-{os.environ['LLM_MODEL']}-{effort}.json"
+    name = f"{etag}-p{PROMPT_VERSION}-{os.environ['LLM_MODEL']}-{effort}-{request_id}.json"
     return f"{RESULT_PREFIX}{text_key.removeprefix(TEXT_PREFIX)}/{name}"
 
 
@@ -152,7 +158,7 @@ def process_job(job: Job) -> None:
 
     response = _aws("s3").get_object(Bucket=job.bucket, Key=job.text_key)
     etag = response["ETag"].strip('"')  # changes when the text changes
-    key = result_key_for(job.text_key, etag)
+    key = result_key_for(job.text_key, etag, job.request_id)
 
     outcome = _find_result(job.bucket, key)
     if outcome:
@@ -182,6 +188,7 @@ def process_job(job: Job) -> None:
     message = {
         "type": "material.generated",
         "version": MESSAGE_VERSION,
+        "request_id": job.request_id,
         "material_id": job.material_id,
         "text_key": job.text_key,
         "text_etag": etag,

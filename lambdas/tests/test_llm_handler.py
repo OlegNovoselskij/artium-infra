@@ -18,6 +18,7 @@ from llm_worker.llm import LLMConfigError, LLMResponse, LLMResponseError, LLMUna
 
 LECTURE = "Секретний текст лекції: індекс прискорює пошук, але сповільнює запис. " * 3
 TEXT_KEY = "ocr-results/courses/1/lessons/2/material/a.pdf.extracted.txt"
+REQUEST_ID = "0123456789abcdef0123456789abcdef"
 PACK = {
     "summary": "Секретний конспект.",
     "topics": ["Індекси"],
@@ -107,7 +108,10 @@ def use(llm):
 
 
 def event(receive_count=1, body=None, **changes):
-    job = {"type": "material.generate", "version": 1, "material_id": 7, "bucket": "files", "text_key": TEXT_KEY}
+    job = {
+        "type": "material.generate", "version": 2, "request_id": REQUEST_ID, "material_id": 7,
+        "bucket": "files", "text_key": TEXT_KEY,
+    }  # fmt: skip
     return {
         "Records": [
             {
@@ -125,13 +129,14 @@ def test_a_job_saves_the_material_and_reports_it(aws, caplog):
         handler.handler(event(), None)
     [(key, saved)] = aws.results().items()
     etag = hashlib.md5(LECTURE.encode()).hexdigest()
-    name = f"{etag}-p{handler.PROMPT_VERSION}-test-model-low.json"
+    name = f"{etag}-p{handler.PROMPT_VERSION}-test-model-low-{REQUEST_ID}.json"
     assert key == f"llm-results/courses/1/lessons/2/material/a.pdf.extracted.txt/{name}"
     assert saved["status"] == "done" and saved["pack"] == PACK and saved["text_etag"] == etag
     assert saved["usage"] == {"input_tokens": 100, "output_tokens": 20, "attempts": 1}
     [(queue, message)] = aws.sent
     assert queue == "results-url" and message["type"] == "material.generated"
     assert (message["material_id"], message["status"], message["result_key"]) == (7, "done", key)
+    assert (message["version"], message["request_id"]) == (2, REQUEST_ID)
     assert "pack" not in message
     assert '"input_tokens": 100' in caplog.text
     assert "Секретний" not in caplog.text
@@ -143,6 +148,14 @@ def test_the_same_job_again_costs_nothing_and_reports_again(aws):
     handler.handler(event(), None)
     assert llm.calls == 1 and len(aws.results()) == 1
     assert aws.sent[0] == aws.sent[1]
+
+
+def test_a_new_request_for_the_same_text_is_generated_again(aws):
+    llm = use(FakeLLM())
+    handler.handler(event(), None)
+    handler.handler(event(request_id="f" * 32), None)
+    assert llm.calls == 2 and len(aws.results()) == 2
+    assert [message["request_id"] for _, message in aws.sent] == [REQUEST_ID, "f" * 32]
 
 
 @pytest.mark.parametrize("change", ["text", "prompt", "model", "effort"])
@@ -289,7 +302,9 @@ def test_an_unreadable_secret_or_an_aws_error_is_retried_soon(aws, monkeypatch):
     [
         {"body": "not json"},
         {"body": "{}"},
-        {"version": 2},
+        {"version": 1},
+        {"request_id": None},
+        {"request_id": "../../secrets"},
         {"type": "material.process"},
         {"material_id": "7"},
         {"material_id": 0},

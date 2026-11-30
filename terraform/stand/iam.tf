@@ -79,7 +79,7 @@ resource "aws_iam_role_policy" "backend_task_s3" {
   })
 }
 
-# The document worker has its own role: only the two processing queues, no access to files
+# The document worker has its own role: the processing queues and, of all files, only the LLM results
 resource "aws_iam_role" "document_worker_task" {
   name               = "${var.project}-document-worker-task"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
@@ -95,13 +95,28 @@ resource "aws_iam_role_policy" "document_worker_sqs" {
       {
         Effect   = "Allow"
         Action   = "sqs:SendMessage"
-        Resource = local.base.ocr_queue_arn
+        Resource = [local.base.ocr_queue_arn, local.base.llm_queue_arn]
       },
       {
         Effect   = "Allow"
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
-        Resource = local.base.ocr_results_queue_arn
+        Resource = [local.base.ocr_results_queue_arn, local.base.llm_results_queue_arn]
       },
     ]
+  })
+}
+
+# The draft is read and checked by the worker. Lecture files and extracted texts stay out of its reach.
+resource "aws_iam_role_policy" "document_worker_llm_results" {
+  name = "llm-results"
+  role = aws_iam_role.document_worker_task.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = "arn:aws:s3:::${local.base.private_bucket}/llm-results/*"
+    }]
   })
 }
