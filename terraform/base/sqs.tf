@@ -17,38 +17,6 @@ resource "aws_sqs_queue" "ocr" {
   })
 }
 
-# Allow S3 (only our private bucket) to send messages to the queue
-resource "aws_sqs_queue_policy" "ocr" {
-  queue_url = aws_sqs_queue.ocr.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "s3.amazonaws.com" }
-      Action    = "sqs:SendMessage"
-      Resource  = aws_sqs_queue.ocr.arn
-      Condition = {
-        ArnEquals = { "aws:SourceArn" = aws_s3_bucket.files["private"].arn }
-      }
-    }]
-  })
-}
-
-# New object under ocr-uploads/ -> message to the queue
-resource "aws_s3_bucket_notification" "private" {
-  bucket = aws_s3_bucket.files["private"].id
-
-  queue {
-    queue_arn     = aws_sqs_queue.ocr.arn
-    events        = ["s3:ObjectCreated:*"]
-    filter_prefix = "ocr-uploads/"
-  }
-
-  # S3 checks it can write to the queue when the notification is created
-  depends_on = [aws_sqs_queue_policy.ocr]
-}
-
 # ---------- Results: Lambda -> backend document worker ----------
 
 # A result the document worker could not save ends up here
