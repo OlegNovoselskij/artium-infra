@@ -1,6 +1,7 @@
 """Lecture text -> checked study material. This is the business logic: it works with any LLMClient."""
 
 import logging
+import random
 from dataclasses import dataclass
 
 from pydantic import ValidationError
@@ -49,7 +50,13 @@ def _problems(error: ValidationError) -> str:
     )
 
 
-def generate_study_pack(lecture_text: str, client: LLMClient) -> GenerationResult:
+def _shuffle_options(pack: StudyPack, rng: random.Random) -> None:
+    """Models tend to write correct options first, and the site shows options in the saved order."""
+    for question in pack.questions:
+        rng.shuffle(question.options)
+
+
+def generate_study_pack(lecture_text: str, client: LLMClient, *, rng: random.Random | None = None) -> GenerationResult:
     user_input = build_input(_check_input(lecture_text))
     schema = StudyPack.model_json_schema()
     input_tokens = output_tokens = 0
@@ -79,6 +86,7 @@ def generate_study_pack(lecture_text: str, client: LLMClient) -> GenerationResul
             logger.warning("Invalid answer of the model, attempt %s: %s", attempt, problems)
             continue
 
+        _shuffle_options(pack, rng or random.Random())
         return GenerationResult(pack, response.model, PROMPT_VERSION, input_tokens, output_tokens, attempt)
 
     raise LLMResponseError("invalid", problems, input_tokens=input_tokens, output_tokens=output_tokens)

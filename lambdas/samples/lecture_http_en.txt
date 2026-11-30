@@ -1,0 +1,11 @@
+Lecture: HTTP methods and status codes
+
+HTTP is a request and response protocol. A client sends a request with a method, a path and headers, and the server answers with a status code, headers and often a body.
+
+The GET method asks for a representation of a resource. GET is defined as safe: the client does not ask the server to change anything. POST sends data to be processed by the target resource, for example to create a new order. PUT creates or replaces the resource at the target address with the content of the request. DELETE asks the server to remove the resource.
+
+A method is idempotent when several identical requests have the same intended effect on the server as one request. GET, PUT and DELETE are idempotent. POST is not idempotent by definition, so repeating it after a network error may create a duplicate order. To make such retries safe, an API can accept an idempotency key: the server remembers the key and does not perform the same operation twice.
+
+Status codes are grouped by their first digit. Codes starting with 2 mean success, for example 200 OK and 201 Created. Codes starting with 4 mean a client error: 401 means that valid authentication is missing, 403 means that the server refuses to allow the action, 404 means that the resource was not found, and 429 means that the client has sent too many requests. Codes starting with 5 mean a server error, such as 500 Internal Server Error or 503 Service Unavailable.
+
+A client should not blindly retry every failed request. Retrying is reasonable for temporary failures, with a growing delay between attempts. A request rejected because of invalid data will fail again until the data is fixed.

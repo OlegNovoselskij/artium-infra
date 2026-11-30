@@ -5,7 +5,9 @@ Two levels of checks:
 - the validators run only in our code and check the rules a schema can't express.
 
 The question rules repeat the backend ones (app/schemas/quiz.py), so an approved draft
-can become a quiz question without changes. Correct facts are NOT checked here: a teacher does that.
+can become a quiz question without changes. A generated question is held to one stricter rule:
+at least 3 options (the backend accepts 2 from a teacher, but with 2 a guess is right half the time).
+Correct facts are NOT checked here: a teacher does that.
 
 All fields are required and extra fields are forbidden: strict structured output needs it.
 Length limits live in validators, which keeps the schema simple for any provider.
@@ -79,7 +81,7 @@ class Question(_Strict):
             if self.options:
                 raise ValueError("an open question cannot have options")
             return self
-        _check_count(self.options, 2, 10)
+        _check_count(self.options, 3, 10)
         correct = sum(option.is_correct for option in self.options)
         if self.question_type == "single_choice" and correct != 1:
             raise ValueError("a single choice question needs exactly one correct option")

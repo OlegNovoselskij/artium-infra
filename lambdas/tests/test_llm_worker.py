@@ -1,6 +1,7 @@
 """No test here calls a real model or needs a key."""
 
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from llm_worker import cli, generator  # noqa: E402
+from llm_worker import cli, evaluate, generator  # noqa: E402
 from llm_worker.llm import LLMConfigError, LLMResponse, LLMResponseError, LLMUnavailableError  # noqa: E402
 from llm_worker.openai_client import OpenAIClient  # noqa: E402
 from llm_worker.prompt import PROMPT_VERSION, build_input  # noqa: E402
@@ -28,7 +29,7 @@ def question(**changes):
     data = {
         "text": "Що прискорює індекс?",
         "question_type": "single_choice",
-        "options": [option("Пошук", True), option("Запис")],
+        "options": [option("Пошук", True), option("Запис"), option("Видалення")],
         "explanation": "Так сказано в лекції.",
     }
     return {**data, **changes}
@@ -65,11 +66,11 @@ class FakeLLM:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"options": [option("A", True)]},
-        {"options": [option("A", True), option("B", True)]},
-        {"options": [option("A"), option("B")]},
-        {"question_type": "multiple_choice", "options": [option("A"), option("B")]},
-        {"options": [option("A", True), option("a ")]},
+        {"options": [option("A", True), option("B")]},  # too few: a guess is right half the time
+        {"options": [option("A", True), option("B", True), option("C")]},
+        {"options": [option("A"), option("B"), option("C")]},
+        {"question_type": "multiple_choice", "options": [option("A"), option("B"), option("C")]},
+        {"options": [option("A", True), option("a "), option("C")]},
         {"question_type": "open_text"},
         {"question_type": "essay"},
         {"text": "   "},
@@ -82,7 +83,8 @@ def test_a_question_that_the_backend_would_reject_is_invalid(changes):
 
 def test_every_question_type_can_be_valid():
     Question.model_validate(question())
-    Question.model_validate(question(question_type="multiple_choice", options=[option("A", True), option("B", True)]))
+    several = [option("A", True), option("B", True), option("C")]
+    Question.model_validate(question(question_type="multiple_choice", options=several))
     Question.model_validate(question(question_type="open_text", options=[]))
 
 
@@ -357,3 +359,84 @@ def test_cli_shows_provider_details_only_when_safe(tmp_path, monkeypatch, capsys
     output = capsys.readouterr().err
     assert result == 1
     assert ("provider explanation" in output) is shown
+
+
+# ---------- shuffling and evaluation ----------
+
+
+def choice(question_type, right, wrong):
+    options = [{"text": t, "is_correct": True} for t in right] + [{"text": t, "is_correct": False} for t in wrong]
+    return {"text": "Питання?", "question_type": question_type, "options": options, "explanation": "Пояснення"}
+
+
+def test_options_are_shuffled_and_keep_their_correctness():
+    data = pack(questions=[choice("single_choice", ["right"], [f"wrong {i}" for i in range(9)])])
+    positions = set()
+    for seed in range(40):
+        result = generator.generate_study_pack(LECTURE, FakeLLM(json.dumps(data)), rng=random.Random(seed))
+        options = result.pack.questions[0].options
+        assert sorted(o.text for o in options) == sorted(["right", *(f"wrong {i}" for i in range(9))])
+        assert [o.text for o in options if o.is_correct] == ["right"]
+        positions.add(next(i for i, o in enumerate(options) if o.is_correct))
+    assert len(positions) > 5
+
+
+def test_checks_count_signs_of_weak_questions():
+    data = pack(
+        summary="Конспект",
+        topics=["Індекси"],
+        questions=[
+            choice("single_choice", ["найдовша правильна відповідь"], ["завжди ні", "коротко"]),
+            choice("multiple_choice", ["перший", "другий", "усі перелічені"], []),
+            {"text": "Чому?", "question_type": "open_text", "options": [], "explanation": "Тому"},
+        ],
+    )
+    counts = evaluate.check_pack(StudyPack.model_validate(data), "Лекція українською мовою")
+    assert (counts["questions"], counts["choice_questions"], counts["single_choice"]) == (3, 2, 1)
+    assert counts["right_is_longest"] == 1
+    assert (counts["wrong_with_absolute_word"], counts["right_with_absolute_word"]) == (1, 1)
+    assert (counts["catch_all_options"], counts["no_wrong_options"], counts["wrong_language"]) == (1, 1, 0)
+    assert evaluate.check_pack(StudyPack.model_validate(data), "An English lecture")["wrong_language"] == 1
+
+
+def run_evaluate(tmp_path, monkeypatch, llm, *extra):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    samples = tmp_path / "samples"
+    samples.mkdir(exist_ok=True)
+    for name in ("a", "b"):
+        (samples / f"{name}.txt").write_text(LECTURE, encoding="utf-8")
+    out = tmp_path / "out"
+    code = evaluate.main(
+        ["--samples", str(samples), "--out-dir", str(out), *extra], client_factory=lambda *a, **k: llm
+    )
+    report = json.loads((out / "report.json").read_text(encoding="utf-8")) if (out / "report.json").exists() else None
+    return code, report, out
+
+
+def test_evaluate_saves_answers_and_continues_after_a_failed_run(tmp_path, monkeypatch, capsys):
+    llm = FakeLLM(json.dumps(pack()), LLMResponseError("truncated", input_tokens=7, output_tokens=8))
+    code, report, out = run_evaluate(tmp_path, monkeypatch, llm)
+    assert code == 1 and report["prompt_version"] == PROMPT_VERSION and report["stopped"] is None
+    assert (report["summary"]["runs"], report["summary"]["succeeded"]) == (2, 1)
+    assert (report["summary"]["input_tokens"], report["summary"]["output_tokens"]) == (107, 28)
+    assert report["runs"][1]["error"] == "LLMResponseError: truncated"
+    assert sorted(p.name for p in out.iterdir()) == ["a_1.json", "report.json"]
+    assert "test-key" not in capsys.readouterr().out
+
+
+def test_evaluate_stops_on_a_config_error_and_does_not_overwrite(tmp_path, monkeypatch, capsys):
+    llm = FakeLLM(LLMConfigError("OpenAI: no quota left"))
+    code, report, _ = run_evaluate(tmp_path, monkeypatch, llm, "--runs", "3")
+    assert code == 1 and report["stopped"] == "OpenAI: no quota left" and report["runs"] == []
+    capsys.readouterr()
+    code, _, _ = run_evaluate(tmp_path, monkeypatch, FakeLLM())
+    assert code == 2 and "not empty" in capsys.readouterr().err
+
+
+def test_all_sample_lectures_fit_the_limits():
+    lectures = sorted(evaluate.SAMPLES.glob("*.txt"))
+    assert len(lectures) == 3
+    lectures += sorted(evaluate.SAMPLES.glob("security/*.txt"))  # kept apart: not a part of the quality set
+    assert len(lectures) == 4
+    for path in lectures:
+        assert generator.MIN_INPUT_CHARS < len(path.read_text(encoding="utf-8")) < generator.MAX_INPUT_CHARS, path
