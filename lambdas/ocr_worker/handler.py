@@ -1,8 +1,11 @@
 import json
 import logging
+import posixpath
 from urllib.parse import unquote_plus
 
 import boto3
+
+from extractors import EXTRACTORS, ExtractionError, extract_text
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -15,12 +18,25 @@ MAX_BYTES = 5 * 1024 * 1024
 
 
 def process_file(bucket, key, size):
-    if not key.lower().endswith(".txt") or size > MAX_BYTES:
+    extension = posixpath.splitext(key)[1].lower()
+    if extension not in EXTRACTORS or size > MAX_BYTES:
         logger.warning(json.dumps({"msg": "file skipped", "key": key, "size": size}))
         return
 
     response = s3.get_object(Bucket=bucket, Key=key)
-    text = response["Body"].read().decode("utf-8-sig")
+    data = response["Body"].read()
+
+    try:
+        text = extract_text(extension, data)
+    except ExtractionError as error:
+        # Permanent error: don't raise, otherwise SQS would retry a file that can't be read
+        logger.error(json.dumps({"msg": "file failed", "key": key, "error": str(error)}))
+        return
+
+    if not text:
+        reason = "needs ocr" if extension == ".pdf" else "no text"
+        logger.warning(json.dumps({"msg": reason, "key": key}))
+        return
 
     result_key = RESULT_PREFIX + key.removeprefix(SOURCE_PREFIX) + ".extracted.txt"
     s3.put_object(

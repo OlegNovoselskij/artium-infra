@@ -2,11 +2,11 @@ locals {
   ocr_worker_name = "${var.project}-ocr-worker"
 }
 
-# Zip the handler code
-data "archive_file" "ocr_worker" {
-  type        = "zip"
-  source_dir  = "${path.module}/../../lambdas/ocr_worker"
-  output_path = "${path.module}/build/ocr_worker.zip"
+# The image is built and pushed by hand (see lambdas/ocr_worker/Dockerfile).
+# Terraform deploys it by digest, so every new push is seen as a change.
+data "aws_ecr_image" "ocr_worker" {
+  repository_name = aws_ecr_repository.ocr_worker.name
+  image_tag       = "latest"
 }
 
 # Role the Lambda runs as
@@ -59,14 +59,13 @@ resource "aws_cloudwatch_log_group" "ocr_worker" {
 }
 
 resource "aws_lambda_function" "ocr_worker" {
-  function_name    = local.ocr_worker_name
-  role             = aws_iam_role.ocr_worker.arn
-  runtime          = "python3.13"
-  handler          = "handler.handler" # file handler.py, function handler
-  filename         = data.archive_file.ocr_worker.output_path
-  source_code_hash = data.archive_file.ocr_worker.output_base64sha256
-  timeout          = 30
-  memory_size      = 256
+  function_name = local.ocr_worker_name
+  role          = aws_iam_role.ocr_worker.arn
+  package_type  = "Image" # runtime and handler are defined inside the image
+  image_uri     = "${aws_ecr_repository.ocr_worker.repository_url}@${data.aws_ecr_image.ocr_worker.image_digest}"
+  architectures = ["x86_64"]
+  timeout       = 30
+  memory_size   = 512 # parsing PDF and DOCX needs more memory (and gets more CPU)
 
   depends_on = [
     aws_iam_role_policy_attachment.ocr_worker_sqs,
