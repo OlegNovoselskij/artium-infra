@@ -30,6 +30,28 @@ resource "aws_iam_role_policy_attachment" "ocr_worker_sqs" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole"
 }
 
+# Least privilege: read only uploads, write only results
+resource "aws_iam_role_policy" "ocr_worker_s3" {
+  name = "ocr-files"
+  role = aws_iam_role.ocr_worker.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.files["private"].arn}/ocr-uploads/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${aws_s3_bucket.files["private"].arn}/ocr-results/*"
+      },
+    ]
+  })
+}
+
 # Without this, logs are kept forever
 resource "aws_cloudwatch_log_group" "ocr_worker" {
   name              = "/aws/lambda/${local.ocr_worker_name}"
@@ -48,6 +70,7 @@ resource "aws_lambda_function" "ocr_worker" {
 
   depends_on = [
     aws_iam_role_policy_attachment.ocr_worker_sqs,
+    aws_iam_role_policy.ocr_worker_s3,
     aws_cloudwatch_log_group.ocr_worker,
   ]
 }
