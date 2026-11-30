@@ -27,7 +27,7 @@ class FakeS3:
 
     def get_object(self, Bucket, Key):
         data = self.objects[Key]
-        return {"Body": io.BytesIO(data), "ETag": f'"{hashlib.md5(data).hexdigest()}"'}
+        return {"Body": io.BytesIO(data), "ETag": f'"{hashlib.md5(data).hexdigest()}"', "ContentLength": len(data)}
 
     def list_objects_v2(self, Bucket, Prefix, MaxKeys):
         keys = sorted(key for key in self.objects if key.startswith(Prefix))[:MaxKeys]
@@ -181,3 +181,91 @@ def test_s3_failure_is_raised_so_sqs_retries(s3):
 def test_s3_test_event_is_ignored(s3):
     handler.handler({"Records": [{"body": json.dumps({"Event": "s3:TestEvent"})}]}, None)
     assert s3.objects == {}
+
+
+class FakeSQS:
+    def __init__(self):
+        self.sent = []
+        self.error = None
+
+    def send_message(self, QueueUrl, MessageBody):
+        if self.error:
+            raise self.error
+        self.sent.append((QueueUrl, json.loads(MessageBody)))
+
+
+@pytest.fixture
+def sqs(monkeypatch):
+    fake = FakeSQS()
+    monkeypatch.setattr(handler, "sqs", fake)
+    monkeypatch.setenv("RESULTS_QUEUE_URL", "https://sqs.test/results")
+    return fake
+
+
+MATERIAL_KEY = "courses/1/lessons/2/material/abc.txt"
+
+
+def run_job(key=MATERIAL_KEY, version=1):
+    job = {"type": "material.process", "version": version, "material_id": 7, "bucket": "b", "key": key}
+    return handler.handler({"Records": [{"body": json.dumps(job)}]}, None)
+
+
+def test_job_result_is_sent_back(s3, sqs):
+    s3.objects[MATERIAL_KEY] = b"text"
+    run_job()
+    assert sqs.sent == [
+        (
+            "https://sqs.test/results",
+            {
+                "type": "material.processed",
+                "version": 1,
+                "material_id": 7,
+                "key": MATERIAL_KEY,
+                "status": "done",
+                "text_key": f"ocr-results/{MATERIAL_KEY}.extracted.txt",
+                "reason": None,
+            },
+        )
+    ]
+    assert s3.objects[f"ocr-results/{MATERIAL_KEY}.extracted.txt"] == b"text"
+
+
+def test_result_lost_while_sending_is_sent_again_without_reprocessing(s3, sqs):
+    s3.objects[MATERIAL_KEY] = b"text"
+    sqs.error = ConnectionError("SQS is unavailable")
+    with pytest.raises(ConnectionError):
+        run_job()
+    sqs.error = None
+    writes = list(s3.writes)
+    run_job()
+    assert s3.writes == writes
+    assert sqs.sent[0][1]["status"] == "done"
+    assert sqs.sent[0][1]["text_key"] == f"ocr-results/{MATERIAL_KEY}.extracted.txt"
+
+
+@pytest.mark.parametrize(
+    ("key", "data", "reason"),
+    [
+        ("courses/1/lessons/2/material/a.png", None, "unsupported format"),
+        ("courses/1/lessons/2/material/big.txt", b"x" * (5 * 1024 * 1024 + 1), "file is too large"),
+    ],
+)
+def test_skipped_job_is_reported(s3, sqs, key, data, reason):
+    if data is not None:
+        s3.objects[key] = data
+    run_job(key)
+    result = sqs.sent[0][1]
+    assert (result["status"], result["reason"], result["text_key"]) == ("skipped", reason, None)
+
+
+@pytest.mark.parametrize("body", [{"hello": "world"}, {"type": "material.process", "version": 2}])
+def test_unknown_message_is_not_silently_deleted(s3, sqs, body):
+    with pytest.raises(ValueError):
+        handler.handler({"Records": [{"body": json.dumps(body)}]}, None)
+    assert sqs.sent == []
+
+
+def test_s3_upload_does_not_send_a_result(s3, sqs):
+    s3.objects["ocr-uploads/a.txt"] = b"text"
+    run("ocr-uploads/a.txt")
+    assert sqs.sent == []

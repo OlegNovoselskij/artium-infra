@@ -78,3 +78,30 @@ resource "aws_iam_role_policy" "backend_task_s3" {
     ]
   })
 }
+
+# The document worker has its own role: only the two processing queues, no access to files
+resource "aws_iam_role" "document_worker_task" {
+  name               = "${var.project}-document-worker-task"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource "aws_iam_role_policy" "document_worker_sqs" {
+  name = "processing-queues"
+  role = aws_iam_role.document_worker_task.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = local.base.ocr_queue_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Resource = local.base.ocr_results_queue_arn
+      },
+    ]
+  })
+}

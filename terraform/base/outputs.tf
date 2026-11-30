@@ -10,6 +10,18 @@ output "ocr_queue_url" {
   value = aws_sqs_queue.ocr.url
 }
 
+output "ocr_queue_arn" {
+  value = aws_sqs_queue.ocr.arn
+}
+
+output "ocr_results_queue_url" {
+  value = aws_sqs_queue.ocr_results.url
+}
+
+output "ocr_results_queue_arn" {
+  value = aws_sqs_queue.ocr_results.arn
+}
+
 output "ocr_worker_name" {
   value = aws_lambda_function.ocr_worker.function_name
 }

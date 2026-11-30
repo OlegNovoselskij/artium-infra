@@ -30,7 +30,7 @@ resource "aws_iam_role_policy_attachment" "ocr_worker_sqs" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole"
 }
 
-# Least privilege: read uploads, write results, read and write statuses
+# Least privilege: read uploads and course materials, write results, read and write statuses, report back
 resource "aws_iam_role_policy" "ocr_worker_s3" {
   name = "ocr-files"
   role = aws_iam_role.ocr_worker.id
@@ -39,9 +39,17 @@ resource "aws_iam_role_policy" "ocr_worker_s3" {
     Version = "2012-10-17"
     Statement = [
       {
+        Effect = "Allow"
+        Action = "s3:GetObject"
+        Resource = [
+          "${aws_s3_bucket.files["private"].arn}/ocr-uploads/*",
+          "${aws_s3_bucket.files["private"].arn}/courses/*/material/*", # not videos
+        ]
+      },
+      {
         Effect   = "Allow"
-        Action   = "s3:GetObject"
-        Resource = "${aws_s3_bucket.files["private"].arn}/ocr-uploads/*"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.ocr_results.arn
       },
       {
         Effect   = "Allow"
@@ -78,6 +86,12 @@ resource "aws_lambda_function" "ocr_worker" {
   architectures = ["x86_64"]
   timeout       = 30
   memory_size   = 512 # parsing PDF and DOCX needs more memory (and gets more CPU)
+
+  environment {
+    variables = {
+      RESULTS_QUEUE_URL = aws_sqs_queue.ocr_results.url
+    }
+  }
 
   # CI owns the code version: without this "terraform apply" would change the image too
   lifecycle {

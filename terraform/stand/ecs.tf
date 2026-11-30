@@ -42,6 +42,11 @@ locals {
     ALLOWED_ORIGINS     = "${local.site_url},http://localhost:5173" # local frontend may still call the AWS API
     PUBLIC_API_URL      = local.site_url
     ADMIN_COOKIE_SECURE = "true" # site is HTTPS through CloudFront
+
+    # The API needs them only to know that processing is on; SQS rights belong to the document worker
+    DOCUMENT_JOBS_QUEUE_URL    = local.base.ocr_queue_url
+    DOCUMENT_RESULTS_QUEUE_URL = local.base.ocr_results_queue_url
+    SQS_REGION                 = var.region
   }
 
   backend_environment = [for name, value in local.backend_env : { name = name, value = value }]
@@ -109,6 +114,30 @@ resource "aws_ecs_task_definition" "worker" {
     logConfiguration = {
       logDriver = "awslogs"
       options   = merge(local.log_options, { "awslogs-stream-prefix" = "worker" })
+    }
+  }])
+}
+
+# Sends materials to the OCR Lambda and saves the results (app/document_worker.py)
+resource "aws_ecs_task_definition" "document_worker" {
+  family                   = "${var.project}-document-worker"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.document_worker_task.arn
+
+  container_definitions = jsonencode([{
+    name        = "document-worker"
+    image       = local.backend_image
+    essential   = true
+    command     = ["python", "-m", "app.document_worker"]
+    environment = local.backend_environment
+    secrets     = local.backend_secrets
+    logConfiguration = {
+      logDriver = "awslogs"
+      options   = merge(local.log_options, { "awslogs-stream-prefix" = "document-worker" })
     }
   }])
 }
@@ -204,4 +233,26 @@ resource "aws_ecs_service" "worker" {
   }
 
   depends_on = [aws_ecs_service.valkey]
+}
+
+# No load balancer: nothing connects to it, it only makes outgoing calls to SQS and the database
+resource "aws_ecs_service" "document_worker" {
+  name            = "document-worker"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.document_worker.arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = local.task_network.subnets
+    security_groups  = local.task_network.security_groups
+    assign_public_ip = local.task_network.assign_public_ip
+  }
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  depends_on = [aws_iam_role_policy.document_worker_sqs]
 }

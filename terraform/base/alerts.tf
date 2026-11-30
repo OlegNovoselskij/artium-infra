@@ -42,3 +42,20 @@ resource "aws_cloudwatch_metric_alarm" "ocr_worker_errors" {
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
+
+# The backend could not save a processing result
+resource "aws_cloudwatch_metric_alarm" "ocr_results_dlq_not_empty" {
+  alarm_name          = "${var.project}-ocr-results-dlq-not-empty"
+  alarm_description   = "Messages in the OCR results dead-letter queue: the backend could not save them"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = aws_sqs_queue.ocr_results_dlq.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}

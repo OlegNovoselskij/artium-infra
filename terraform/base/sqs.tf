@@ -48,3 +48,24 @@ resource "aws_s3_bucket_notification" "private" {
   # S3 checks it can write to the queue when the notification is created
   depends_on = [aws_sqs_queue_policy.ocr]
 }
+
+# ---------- Results: Lambda -> backend document worker ----------
+
+# A result the document worker could not save ends up here
+resource "aws_sqs_queue" "ocr_results_dlq" {
+  name                      = "${var.project}-ocr-results-dlq"
+  message_retention_seconds = 1209600 # 14 days
+}
+
+resource "aws_sqs_queue" "ocr_results" {
+  name = "${var.project}-ocr-results"
+
+  # The stand may be down while the Lambda still sends results: keep them as long as SQS allows
+  message_retention_seconds  = 1209600
+  visibility_timeout_seconds = 60 # saving a result takes milliseconds
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.ocr_results_dlq.arn
+    maxReceiveCount     = 10 # about 10 minutes: survives a short database outage
+  })
+}

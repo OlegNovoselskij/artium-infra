@@ -108,6 +108,7 @@ resource "aws_iam_role_policy" "github_backend" {
         Resource = [
           "arn:aws:iam::${local.account_id}:role/${var.project}-ecs-execution",
           "arn:aws:iam::${local.account_id}:role/${var.project}-backend-task",
+          "arn:aws:iam::${local.account_id}:role/${var.project}-document-worker-task",
         ]
         Condition = {
           StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" }
