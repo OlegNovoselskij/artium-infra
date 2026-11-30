@@ -2,8 +2,8 @@ locals {
   ocr_worker_name = "${var.project}-ocr-worker"
 }
 
-# The image is built and pushed by hand (see lambdas/ocr_worker/Dockerfile).
-# Terraform deploys it by digest, so every new push is seen as a change.
+# Used only when the function is created. Later releases are done by CI
+# (.github/workflows/ocr-worker.yml), which also moves the "latest" tag.
 data "aws_ecr_image" "ocr_worker" {
   repository_name = aws_ecr_repository.ocr_worker.name
   image_tag       = "latest"
@@ -78,6 +78,11 @@ resource "aws_lambda_function" "ocr_worker" {
   architectures = ["x86_64"]
   timeout       = 30
   memory_size   = 512 # parsing PDF and DOCX needs more memory (and gets more CPU)
+
+  # CI owns the code version: without this "terraform apply" would change the image too
+  lifecycle {
+    ignore_changes = [image_uri]
+  }
 
   depends_on = [
     aws_iam_role_policy_attachment.ocr_worker_sqs,

@@ -20,6 +20,7 @@ data "aws_iam_policy_document" "github_assume" {
   for_each = {
     backend  = "artium_backend@1383523318"
     frontend = "artium_frontend@1383533517"
+    lambda   = "artium-infra@1383543757" # this repo: a hyphen, unlike the two above
   }
 
   statement {
@@ -149,6 +150,43 @@ resource "aws_iam_role_policy" "github_frontend" {
         Effect   = "Allow"
         Action   = "cloudfront:CreateInvalidation"
         Resource = "arn:aws:cloudfront::${local.account_id}:distribution/*"
+      },
+    ]
+  })
+}
+
+# ---------- OCR Lambda: push image, point the function to it ----------
+
+resource "aws_iam_role" "github_lambda" {
+  name               = "${var.project}-github-lambda"
+  assume_role_policy = data.aws_iam_policy_document.github_assume["lambda"].json
+}
+
+resource "aws_iam_role_policy" "github_lambda" {
+  name = "deploy"
+  role = aws_iam_role.github_lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ecr:GetAuthorizationToken" # registry login, has no resource-level control
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+        ]
+        Resource = aws_ecr_repository.ocr_worker.arn
+      },
+      {
+        # only the code of this one function: CI can't change its role, memory or triggers
+        Effect   = "Allow"
+        Action   = ["lambda:UpdateFunctionCode", "lambda:GetFunction", "lambda:GetFunctionConfiguration"]
+        Resource = aws_lambda_function.ocr_worker.arn
       },
     ]
   })
