@@ -3,10 +3,10 @@ name: OCR worker
 on:
   push:
     branches: [main]
-    paths: ["lambdas/**", ".github/workflows/ocr-worker.yml"]
+    paths: ["lambdas/ocr_worker/**", "lambdas/tests/test_ocr_*.py", "lambdas/requirements-dev.txt", ".github/workflows/ocr-worker.yml"]
   pull_request:
     branches: [main]
-    paths: ["lambdas/**", ".github/workflows/ocr-worker.yml"]
+    paths: ["lambdas/ocr_worker/**", "lambdas/tests/test_ocr_*.py", "lambdas/requirements-dev.txt", ".github/workflows/ocr-worker.yml"]
   workflow_dispatch:
 
 permissions:

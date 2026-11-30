@@ -1,0 +1,90 @@
+name: LLM worker
+
+on:
+  push:
+    branches: [main]
+    paths: ["lambdas/llm_worker/**", "lambdas/tests/test_llm_*.py", "lambdas/samples/**", "lambdas/requirements-dev.txt", ".github/workflows/llm-worker.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["lambdas/llm_worker/**", "lambdas/tests/test_llm_*.py", "lambdas/samples/**", "lambdas/requirements-dev.txt", ".github/workflows/llm-worker.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13" # same as in the Lambda image
+          cache: pip
+          cache-dependency-path: |
+            lambdas/requirements-dev.txt
+            lambdas/ocr_worker/requirements.txt
+            lambdas/llm_worker/requirements.txt
+      - run: pip install -r lambdas/requirements-dev.txt
+      # no key here: the tests use a fake model. Quality checks with the real one are run by hand
+      - run: pytest lambdas/tests
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # OIDC token to assume the AWS role, no stored keys
+    concurrency:
+      group: llm-worker-deploy
+      cancel-in-progress: false
+    env:
+      AWS_REGION: eu-north-1
+      ECR_REPOSITORY: atrium-llm-worker
+      FUNCTION_NAME: atrium-llm-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::537101771973:role/atrium-github-lambda
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - id: vars
+        run: echo "repo=${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: lambdas/llm_worker
+          platforms: linux/amd64
+          provenance: false # Lambda does not accept the image index with attestations
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.repo }}:${{ github.sha }}
+            ${{ steps.vars.outputs.repo }}:latest
+          cache-from: type=gha,scope=llm-worker
+          cache-to: type=gha,mode=max,scope=llm-worker
+      - name: Update the Lambda
+        env:
+          IMAGE: ${{ steps.vars.outputs.repo }}:${{ github.sha }}
+        run: |
+          # Before the second stage of the first "terraform apply" there is no function yet
+          if ! error=$(aws lambda get-function --function-name "$FUNCTION_NAME" 2>&1 > /dev/null); then
+            if echo "$error" | grep -q ResourceNotFoundException; then
+              echo "::notice::The function does not exist yet. The image is in ECR: run terraform apply."
+              exit 0
+            fi
+            echo "$error"
+            exit 1
+          fi
+          aws lambda update-function-code --function-name "$FUNCTION_NAME" --image-uri "$IMAGE" > /dev/null
+          aws lambda wait function-updated --function-name "$FUNCTION_NAME"
+          current=$(aws lambda get-function --function-name "$FUNCTION_NAME" --query Code.ImageUri --output text)
+          if [ "$current" != "$IMAGE" ]; then
+            echo "The function runs $current, expected $IMAGE"
+            exit 1
+          fi
+          echo "Deployed $IMAGE"

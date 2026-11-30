@@ -6,7 +6,7 @@ from .llm import LLMConfigError, LLMResponse, LLMResponseError, LLMUnavailableEr
 
 TIMEOUT_SECONDS = 60
 # The SDK itself repeats network errors, 429 and 5xx with a growing pause
-SDK_RETRIES = 2
+SDK_RETRIES = 1
 
 
 class OpenAIClient:
