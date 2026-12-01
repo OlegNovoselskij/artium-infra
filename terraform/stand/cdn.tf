@@ -94,6 +94,9 @@ resource "aws_cloudfront_distribution" "main" {
       https_port             = 443
       origin_protocol_policy = "http-only" # CloudFront -> ALB over HTTP (ALB has no certificate)
       origin_ssl_protocols   = ["TLSv1.2"]
+      # How long CloudFront waits for the API (30 by default). An answer of the chat model may take
+      # longer than that (app/rag/model.py in the backend), and the user would get 504
+      origin_read_timeout = 60
     }
   }
 
