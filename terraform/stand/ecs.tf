@@ -67,8 +67,9 @@ locals {
     { name = "ADMIN_SESSION_SECRET", valueFrom = "${local.base.app_secret_arn}:ADMIN_SESSION_SECRET::" },
   ]
 
-  # Only the document worker calls OpenAI: it makes the vectors of the chunks. The secret is plain text.
-  document_worker_secrets = concat(local.backend_secrets, [
+  # For the two containers that call OpenAI for vectors: the document worker (chunks) and the API (a search query).
+  # The email worker does not get the key. The secret is plain text.
+  openai_secrets = concat(local.backend_secrets, [
     { name = "OPENAI_API_KEY", valueFrom = data.aws_secretsmanager_secret.openai.arn },
   ])
 
@@ -101,7 +102,7 @@ resource "aws_ecs_task_definition" "api" {
     essential    = true
     portMappings = [{ containerPort = 8000, protocol = "tcp" }]
     environment  = local.backend_environment
-    secrets      = local.backend_secrets
+    secrets      = local.openai_secrets
     logConfiguration = {
       logDriver = "awslogs"
       options   = merge(local.log_options, { "awslogs-stream-prefix" = "api" })
@@ -148,7 +149,7 @@ resource "aws_ecs_task_definition" "document_worker" {
     essential   = true
     command     = ["python", "-m", "app.document_worker"]
     environment = local.backend_environment
-    secrets     = local.document_worker_secrets
+    secrets     = local.openai_secrets
     logConfiguration = {
       logDriver = "awslogs"
       options   = merge(local.log_options, { "awslogs-stream-prefix" = "document-worker" })
