@@ -106,7 +106,8 @@ resource "aws_iam_role_policy" "document_worker_sqs" {
   })
 }
 
-# The draft is read and checked by the worker. Lecture files and extracted texts stay out of its reach.
+# The worker reads the drafts to check them and the extracted texts to split them into chunks.
+# Lecture files stay out of its reach.
 resource "aws_iam_role_policy" "document_worker_llm_results" {
   name = "llm-results"
   role = aws_iam_role.document_worker_task.id
@@ -114,9 +115,12 @@ resource "aws_iam_role_policy" "document_worker_llm_results" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = "s3:GetObject"
-      Resource = "arn:aws:s3:::${local.base.private_bucket}/llm-results/*"
+      Effect = "Allow"
+      Action = "s3:GetObject"
+      Resource = [
+        "arn:aws:s3:::${local.base.private_bucket}/llm-results/*",
+        "arn:aws:s3:::${local.base.private_bucket}/ocr-results/*",
+      ]
     }]
   })
 }
