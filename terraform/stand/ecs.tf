@@ -13,6 +13,11 @@ resource "aws_cloudwatch_log_group" "ecs" {
   retention_in_days = 7
 }
 
+# The secret lives in base (base/llm.tf), its value is put by hand
+data "aws_secretsmanager_secret" "openai" {
+  name = "${var.project}/openai"
+}
+
 locals {
   backend_image = "${local.base.backend_repository_url}:${coalesce(var.backend_image_tag, data.aws_ssm_parameter.backend_image_tag.insecure_value)}"
   alb_url       = "http://${aws_lb.main.dns_name}"
@@ -61,6 +66,11 @@ locals {
     { name = "SECRET_KEY", valueFrom = "${local.base.app_secret_arn}:SECRET_KEY::" },
     { name = "ADMIN_SESSION_SECRET", valueFrom = "${local.base.app_secret_arn}:ADMIN_SESSION_SECRET::" },
   ]
+
+  # Only the document worker calls OpenAI: it makes the vectors of the chunks. The secret is plain text.
+  document_worker_secrets = concat(local.backend_secrets, [
+    { name = "OPENAI_API_KEY", valueFrom = data.aws_secretsmanager_secret.openai.arn },
+  ])
 
   log_options = {
     "awslogs-group"  = aws_cloudwatch_log_group.ecs.name
@@ -138,7 +148,7 @@ resource "aws_ecs_task_definition" "document_worker" {
     essential   = true
     command     = ["python", "-m", "app.document_worker"]
     environment = local.backend_environment
-    secrets     = local.backend_secrets
+    secrets     = local.document_worker_secrets
     logConfiguration = {
       logDriver = "awslogs"
       options   = merge(local.log_options, { "awslogs-stream-prefix" = "document-worker" })

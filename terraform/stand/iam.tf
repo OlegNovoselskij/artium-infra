@@ -24,7 +24,7 @@ resource "aws_iam_role_policy_attachment" "ecs_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-# Only these two secrets: app secret and the RDS password
+# Only these secrets: app secret, the RDS password and the OpenAI key (injected into the document worker alone)
 resource "aws_iam_role_policy" "ecs_execution_secrets" {
   name = "read-secrets"
   role = aws_iam_role.ecs_execution.id
@@ -37,6 +37,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
       Resource = [
         local.base.app_secret_arn,
         aws_db_instance.main.master_user_secret[0].secret_arn,
+        data.aws_secretsmanager_secret.openai.arn,
       ]
     }]
   })
