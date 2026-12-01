@@ -285,3 +285,20 @@ output "llm_queue_arn" {
 output "llm_results_queue_arn" {
   value = aws_sqs_queue.llm_results.arn
 }
+
+# A generated draft that the backend could not apply: the teacher would wait forever
+resource "aws_cloudwatch_metric_alarm" "llm_results_dlq_not_empty" {
+  alarm_name          = "${var.project}-llm-results-dlq-not-empty"
+  alarm_description   = "LLM results that the backend could not apply"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = aws_sqs_queue.llm_results_dlq.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
