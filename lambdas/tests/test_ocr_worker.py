@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "ocr_worker"))
 sys.modules["boto3"] = types.SimpleNamespace(client=lambda name: None)
 
 import handler  # noqa: E402
-from extractors import ExtractionError, extract_text  # noqa: E402
+import pdf_text  # noqa: E402
+from extractors import ExtractionError, extract_sections, extract_text, join_sections  # noqa: E402
 
 
 class FakeS3:
@@ -89,6 +90,138 @@ def make_pdf(text):
     return bytes(pdf)
 
 
+def make_drawn_pdf(*pages):
+    """A4 pages in a monospaced font. A page is a list of (x, y, text), drawn in this order."""
+    kids = " ".join(f"{4 + 2 * index} 0 R" for index in range(len(pages)))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>".encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    ]
+    for index, page in enumerate(pages):
+        stream = "".join(f"BT /F1 10 Tf {x} {y} Td ({text}) Tj ET\n" for x, y, text in page).encode()
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {5 + 2 * index} 0 R "
+            "/Resources << /Font << /F1 3 0 R >> >> >>".encode()
+        )
+        objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
+    pdf, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(pdf)
+    pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(pdf)
+
+
+def lecture_page(number, header="Course Databases"):
+    return [
+        (50, 810, header),
+        (50, 500, f"Body of page {number}"),
+        (280, 25, f"Page {number}"),
+    ]
+
+
+def test_pdf_repeated_headers_and_page_numbers_are_removed():
+    data = make_drawn_pdf(lecture_page(1), lecture_page(2), lecture_page(3))
+    assert [(item["page"], item["text"]) for item in extract_sections(".pdf", data)] == [
+        (1, "Body of page 1"),
+        (2, "Body of page 2"),
+        (3, "Body of page 3"),
+    ]
+
+
+def test_pdf_margin_line_that_does_not_repeat_is_kept():
+    pages = [lecture_page(1, header="Welcome"), lecture_page(2, header="Indexes"), lecture_page(3, header="Queues")]
+    assert extract_sections(".pdf", make_drawn_pdf(*pages))[1]["text"] == "Indexes\nBody of page 2"
+
+
+def test_pdf_two_pages_are_too_few_to_call_a_line_a_header():
+    data = make_drawn_pdf(lecture_page(1), lecture_page(2))
+    assert extract_text(".pdf", data) == "Course Databases\nBody of page 1\nPage 1\n\nCourse Databases\nBody of page 2\nPage 2"
+
+
+def test_pdf_repeated_line_in_the_middle_of_pages_is_kept():
+    pages = [[(50, 500, "Example")] for _ in range(4)]
+    assert [item["text"] for item in extract_sections(".pdf", make_drawn_pdf(*pages))] == ["Example"] * 4
+
+
+def test_pdf_page_numbers_stay_physical_when_a_page_has_no_text():
+    data = make_drawn_pdf([(50, 500, "First")], [], [(50, 500, "Third")])
+    assert [item["page"] for item in extract_sections(".pdf", data)] == [1, 3]
+
+
+def test_pdf_with_too_many_pages_is_rejected(monkeypatch):
+    monkeypatch.setattr(pdf_text, "MAX_PAGES", 2)
+    with pytest.raises(ExtractionError, match="too many pages: 3"):
+        extract_text(".pdf", make_drawn_pdf(lecture_page(1), lecture_page(2), lecture_page(3)))
+
+
+def test_pdf_columns_are_not_mixed():
+    left = [(50, 700 - 20 * row, f"left line {row}") for row in range(3)]
+    right = [(320, 700 - 20 * row, f"right line {row}") for row in range(3)]
+    assert extract_text(".pdf", make_drawn_pdf(left + right)).split("\n") == [
+        "left line 0", "left line 1", "left line 2", "right line 0", "right line 1", "right line 2",
+    ]  # fmt: skip
+
+
+def test_pdf_columns_that_start_at_the_edge_of_the_page_are_not_mixed():
+    left = [(50, 815 - 20 * row, f"left line {row}") for row in range(3)]
+    right = [(320, 815 - 20 * row, f"right line {row}") for row in range(3)]
+    lines = extract_text(".pdf", make_drawn_pdf(left + right)).split("\n")
+    assert lines == [f"left line {row}" for row in range(3)] + [f"right line {row}" for row in range(3)]
+
+
+def test_pdf_letters_drawn_out_of_order_are_put_back():
+    # Like some editors: punctuation first, then the letters of the words in another order
+    drawn = [(158, 500, "."), (86, 500, "queue"), (50, 500, "Every"), (122, 500, "stores"), (92, 480, "it"), (50, 480, "Then")]
+    assert extract_text(".pdf", make_drawn_pdf(drawn)) == "Every queue stores.\nThen it"
+
+
+def make_structured_docx():
+    document = Document()
+    document.add_heading("Databases", 1)
+    document.add_heading("Indexes", 2)
+    document.add_paragraph("An index speeds up search.")
+    document.add_heading("Cost", 3)
+    document.add_paragraph("Writes become slower.")
+    document.add_heading("Transactions", 2)
+    document.add_paragraph("A transaction is atomic.")
+    document.add_heading("Summary", 1)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def test_docx_sections_follow_headings():
+    sections = extract_sections(".docx", make_structured_docx())
+    assert [(item["headings"], item["text"]) for item in sections] == [
+        (["Databases", "Indexes"], "Databases\nIndexes\nAn index speeds up search."),
+        (["Databases", "Indexes", "Cost"], "Cost\nWrites become slower."),
+        (["Databases", "Transactions"], "Transactions\nA transaction is atomic."),
+        (["Summary"], "Summary"),
+    ]
+    assert all(item["page"] is None for item in sections)
+
+
+def test_docx_sections_lose_no_text():
+    data = make_structured_docx()
+    plain = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(data)).paragraphs)
+    assert join_sections(".docx", extract_sections(".docx", data)) == plain
+
+
+def test_sections_are_saved_next_to_the_text(s3):
+    s3.objects["ocr-uploads/a.docx"] = make_structured_docx()
+    run("ocr-uploads/a.docx")
+    saved = json.loads(s3.objects["ocr-results/a.docx.extracted.json"])
+    assert (saved["version"], saved["format"], saved["source_key"]) == (1, "docx", "ocr-uploads/a.docx")
+    assert saved["etag"] == read_status(s3, "a.docx")["etag"]
+    assert join_sections(".docx", saved["sections"]) == s3.objects["ocr-results/a.docx.extracted.txt"].decode()
+    assert read_status(s3, "a.docx")["sections_key"] == "ocr-results/a.docx.extracted.json"
+
+
 def test_txt_with_bom():
     assert extract_text(".txt", "﻿Привіт\r\n".encode()) == "Привіт"
 
@@ -119,7 +252,11 @@ def test_result_is_saved_once_for_a_repeated_message(s3):
     s3.objects["ocr-uploads/моя лекція.DOCX"] = make_docx()
     run("ocr-uploads/моя лекція.DOCX")
     run("ocr-uploads/моя лекція.DOCX")
-    assert s3.writes == ["ocr-results/моя лекція.DOCX.extracted.txt", "ocr-status/моя лекція.DOCX.json"]
+    assert s3.writes == [
+        "ocr-results/моя лекція.DOCX.extracted.json",
+        "ocr-results/моя лекція.DOCX.extracted.txt",
+        "ocr-status/моя лекція.DOCX.json",
+    ]
     assert read_status(s3, "моя лекція.DOCX")["status"] == "done"
 
 
@@ -129,7 +266,7 @@ def test_changed_content_is_processed_again(s3):
     s3.objects["ocr-uploads/a.txt"] = b"second"
     run("ocr-uploads/a.txt")
     assert s3.objects["ocr-results/a.txt.extracted.txt"] == b"second"
-    assert len(s3.writes) == 4
+    assert len(s3.writes) == 6
 
 
 def test_new_pipeline_version_processes_again(s3, monkeypatch):

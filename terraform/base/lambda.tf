@@ -84,8 +84,8 @@ resource "aws_lambda_function" "ocr_worker" {
   package_type  = "Image" # runtime and handler are defined inside the image
   image_uri     = "${aws_ecr_repository.ocr_worker.repository_url}@${data.aws_ecr_image.ocr_worker.image_digest}"
   architectures = ["x86_64"]
-  timeout       = 30
-  memory_size   = 512 # parsing PDF and DOCX needs more memory (and gets more CPU)
+  timeout       = 120  # a long PDF is read page by page
+  memory_size   = 1024 # more memory also gives more CPU: reading PDF pages is CPU work
 
   environment {
     variables = {

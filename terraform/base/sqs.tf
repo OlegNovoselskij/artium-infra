@@ -9,7 +9,7 @@ resource "aws_sqs_queue" "ocr" {
 
   # Must be >= 6x Lambda timeout (AWS recommendation), otherwise
   # a message may become visible again while still being processed
-  visibility_timeout_seconds = 180
+  visibility_timeout_seconds = 720
 
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.ocr_dlq.arn

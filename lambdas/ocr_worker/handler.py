@@ -7,7 +7,7 @@ from urllib.parse import unquote_plus
 
 import boto3
 
-from extractors import EXTRACTORS, ExtractionError, extract_text
+from extractors import EXTRACTORS, ExtractionError, extract_sections, join_sections
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -19,7 +19,9 @@ SOURCE_PREFIX = "ocr-uploads/"
 RESULT_PREFIX = "ocr-results/"
 STATUS_PREFIX = "ocr-status/"
 # Raise it when processing changes (for example, OCR is added): files are then processed again
-PIPELINE_VERSION = 1
+PIPELINE_VERSION = 2
+# Format of the .extracted.json file: the input for chunking
+SECTIONS_VERSION = 1
 # Version of the messages shared with the backend (app/schemas/document_messages.py)
 MESSAGE_VERSION = 1
 MAX_BYTES = 5 * 1024 * 1024
@@ -73,15 +75,30 @@ def process_file(bucket, key, size=None, event_etag=""):
     data = response["Body"].read()
 
     try:
-        text = extract_text(extension, data)
+        sections = extract_sections(extension, data)
     except ExtractionError as error:
         # Permanent error: don't raise, otherwise SQS would retry a file that can't be read
         return save_status(bucket, key, "failed", etag, reason=str(error)[:300])
 
+    text = join_sections(extension, sections)
     if not text:
         return save_status(bucket, key, "needs_ocr" if extension == ".pdf" else "no_text", etag)
 
-    result_key = RESULT_PREFIX + key.removeprefix(SOURCE_PREFIX) + ".extracted.txt"
+    base_key = RESULT_PREFIX + key.removeprefix(SOURCE_PREFIX) + ".extracted"
+    document = {
+        "version": SECTIONS_VERSION,
+        "source_key": key,
+        "etag": etag,
+        "format": extension.removeprefix("."),
+        "sections": sections,
+    }
+    s3.put_object(
+        Bucket=bucket,
+        Key=base_key + ".json",
+        Body=json.dumps(document, ensure_ascii=False).encode("utf-8"),
+        ContentType="application/json",
+    )
+    result_key = base_key + ".txt"
     s3.put_object(
         Bucket=bucket,
         Key=result_key,
@@ -89,7 +106,9 @@ def process_file(bucket, key, size=None, event_etag=""):
         ContentType="text/plain; charset=utf-8",
     )
     # The status is written last: if anything above fails, the retry does the work again
-    return save_status(bucket, key, "done", etag, result_key=result_key, chars=len(text))
+    return save_status(
+        bucket, key, "done", etag, result_key=result_key, sections_key=base_key + ".json", chars=len(text)
+    )
 
 
 def process_job(job):
