@@ -56,6 +56,9 @@ locals {
     # Study material drafts: the same worker, the queues of the LLM Lambda
     LLM_JOBS_QUEUE_URL    = local.base.llm_queue_url
     LLM_RESULTS_QUEUE_URL = local.base.llm_results_queue_url
+
+    # Quiz agents: the API checks the flag before it accepts a run, the quiz worker does the work
+    QUIZ_AGENTS_ENABLED = "true"
   }
 
   backend_environment = [for name, value in local.backend_env : { name = name, value = value }]
@@ -153,6 +156,30 @@ resource "aws_ecs_task_definition" "document_worker" {
     logConfiguration = {
       logDriver = "awslogs"
       options   = merge(local.log_options, { "awslogs-stream-prefix" = "document-worker" })
+    }
+  }])
+}
+
+# The agents that write quiz questions (app/quiz_worker.py). Talks only to the database and OpenAI: no AWS rights,
+# so no task role. The memory is larger than in the other workers: the graph and its checkpointer live here.
+resource "aws_ecs_task_definition" "quiz_worker" {
+  family                   = "${var.project}-quiz-worker"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 256
+  memory                   = 1024
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+
+  container_definitions = jsonencode([{
+    name        = "quiz-worker"
+    image       = local.backend_image
+    essential   = true
+    command     = ["python", "-m", "app.quiz_worker"]
+    environment = local.backend_environment
+    secrets     = local.openai_secrets
+    logConfiguration = {
+      logDriver = "awslogs"
+      options   = merge(local.log_options, { "awslogs-stream-prefix" = "quiz-worker" })
     }
   }])
 }
@@ -270,4 +297,27 @@ resource "aws_ecs_service" "document_worker" {
   }
 
   depends_on = [aws_iam_role_policy.document_worker_sqs]
+}
+
+# Runs the quiz agents. A run waits for a teacher between rounds, but the worker does not: the state of the graph is in
+# the database, so a restart of this service loses nothing.
+resource "aws_ecs_service" "quiz_worker" {
+  name            = "quiz-worker"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.quiz_worker.arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = local.task_network.subnets
+    security_groups  = local.task_network.security_groups
+    assign_public_ip = local.task_network.assign_public_ip
+  }
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  depends_on = [aws_ecs_service.valkey]
 }
